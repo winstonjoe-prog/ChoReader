@@ -12,8 +12,6 @@
 | 書櫃與閱讀進度 | 繁中直排＋離線簡轉繁＋原生註解彈窗 | 單頁 5 列排版設定＋高對比連續進度條 |
 | :---: | :---: | :---: |
 | ![書櫃畫面](docs/screenshots/01_shelf.jpg) | ![直排與註解彈窗](docs/screenshots/02_vertical_footnote.jpg) | ![排版面板與進度條](docs/screenshots/03_settings_seekbar.jpg) |
-| **全螢幕純白頂列插圖檢視（雙指縮放）** | **固定版面漫畫原比例滿版顯示** | **畫面正中央中英並列首／末頁提示** |
-| ![插圖檢視器](docs/screenshots/04_image_viewer.jpg) | ![漫畫滿版顯示](docs/screenshots/05_comic_fullscreen.jpg) | ![末頁大字提示](docs/screenshots/06_end_banner.jpg) |
 
 ---
 
