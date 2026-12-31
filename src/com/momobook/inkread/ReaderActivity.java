@@ -87,7 +87,7 @@ public class ReaderActivity extends Activity {
     private TextView tvLineHeightVal;
     private TextView tvLetterSpaceVal;
     private Button btnParaCycle, btnIndentCycle, btnMarginCycle;
-    private Button btnFontPick, btnS2t, btnOverrideCss, btnInvertTap;
+    private Button btnFontPick, btnS2t, btnOverrideCss, btnInvertTap, btnComicSplit;
 
     // Reading state
     private int currentSpine = 0;
@@ -114,6 +114,7 @@ public class ReaderActivity extends Activity {
     };
     private long lastLinkTapMs = 0L;
     private boolean isSeekingProgress = false;
+    private String currentComicImageUrl = "";
     private final Runnable hideBannerRunnable = new Runnable() {
         @Override
         public void run() {
@@ -485,11 +486,11 @@ public class ReaderActivity extends Activity {
         navRow.setOrientation(LinearLayout.HORIZONTAL);
         navRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        Button btnPrevChap = makeBarBtn("上一章", false);
+        Button btnPrevChap = makeBarBtn(epubBook.fixedLayout ? "上一頁" : "上一章", false);
         btnPrevChap.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 if (currentSpine > 0) loadSpine(currentSpine - 1, 0f, false, "");
-                else Toast.makeText(ReaderActivity.this, "已是第一章", Toast.LENGTH_SHORT).show();
+                else showBoundaryBanner("已在全書第一頁 · Start of Book");
             }
         });
         navRow.addView(btnPrevChap, weightBtnLp(1f, dp(8)));
@@ -504,11 +505,11 @@ public class ReaderActivity extends Activity {
         });
         navRow.addView(btnSettingsToggle, weightBtnLp(1.2f, dp(8)));
 
-        Button btnNextChap = makeBarBtn("下一章", false);
+        Button btnNextChap = makeBarBtn(epubBook.fixedLayout ? "下一頁" : "下一章", false);
         btnNextChap.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) {
                 if (currentSpine + 1 < epubBook.spine.size()) loadSpine(currentSpine + 1, 0f, false, "");
-                else Toast.makeText(ReaderActivity.this, "已是最後一章", Toast.LENGTH_SHORT).show();
+                else showBoundaryBanner("已到達全書最末頁 · End of Book");
             }
         });
         navRow.addView(btnNextChap, weightBtnLp(1f, 0));
@@ -531,21 +532,32 @@ public class ReaderActivity extends Activity {
 
         if (epubBook.fixedLayout) {
             TextView tvFixed = new TextView(this);
-            tvFixed.setText("此書為「固定版面（漫畫／圖文）EPUB」，自動以原比例滿版顯示。");
+            tvFixed.setText("漫畫／固定版面模式：原比例滿版顯示（雙擊畫面看完整原圖並縮放）");
             tvFixed.setTextColor(Color.parseColor("#333333"));
             tvFixed.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-            panel.addView(tvFixed);
+            LinearLayout.LayoutParams fxLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            fxLp.bottomMargin = dp(8);
+            panel.addView(tvFixed, fxLp);
 
-            LinearLayout rTap = makeSettingRow("左右點擊：");
-            btnInvertTap = makeOptBtn("反轉翻頁方向");
+            LinearLayout rComic = makeSettingRow("漫畫設定：");
+            btnInvertTap = makeOptBtn("翻頁：日漫(右→左)");
             btnInvertTap.setOnClickListener(new View.OnClickListener() {
                 @Override public void onClick(View v) {
                     rp.invertTap = !rp.invertTap;
-                    saveAndReapplyLayout(false);
+                    saveAndReapplyLayout(true);
                 }
             });
-            rTap.addView(btnInvertTap, weightBtnLp(1f, 0));
-            panel.addView(rTap);
+            btnComicSplit = makeOptBtn("橫頁切割：自動(1.2)");
+            btnComicSplit.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) {
+                    rp.comicSplitMode = (rp.comicSplitMode + 1) % 3;
+                    saveAndReapplyLayout(true);
+                }
+            });
+            rComic.addView(btnInvertTap, weightBtnLp(0.95f, dp(8)));
+            rComic.addView(btnComicSplit, weightBtnLp(1.1f, 0));
+            panel.addView(rComic);
             return panel;
         }
 
@@ -739,7 +751,27 @@ public class ReaderActivity extends Activity {
     }
 
     private void updateSettingsButtons() {
-        if (btnInvertTap != null) styleOptBtn(btnInvertTap, rp.invertTap);
+        if (btnInvertTap != null) {
+            if (epubBook.fixedLayout) {
+                boolean effRtl = isRtlEffective ^ rp.invertTap;
+                btnInvertTap.setText(effRtl ? "翻頁：日漫(右→左)" : "翻頁：美漫(左→右)");
+                styleCycleBtn(btnInvertTap);
+            } else {
+                styleOptBtn(btnInvertTap, rp.invertTap);
+            }
+        }
+        if (btnComicSplit != null && epubBook.fixedLayout) {
+            if (rp.comicSplitMode == 1) {
+                btnComicSplit.setText("橫頁切割：自動(1.2)");
+                styleOptBtn(btnComicSplit, true);
+            } else if (rp.comicSplitMode == 2) {
+                btnComicSplit.setText("橫頁切割：寬鬆(1.05)");
+                styleOptBtn(btnComicSplit, true);
+            } else {
+                btnComicSplit.setText("橫頁切割：關閉");
+                styleOptBtn(btnComicSplit, false);
+            }
+        }
         if (epubBook.fixedLayout) return;
 
         styleOptBtn(btnModeAuto, "auto".equals(rp.writingMode));
@@ -837,6 +869,28 @@ public class ReaderActivity extends Activity {
     private void attachNativeTouchNavigation() {
         final GestureDetector detector = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
             @Override
+            public boolean onDoubleTap(MotionEvent e) {
+                if (epubBook == null || !epubBook.fixedLayout || menuVisible || webView == null) {
+                    return false;
+                }
+                String cbzImg = epubBook.getCbzImagePath(currentSpine);
+                if (cbzImg != null && !cbzImg.isEmpty()) {
+                    openImageEntry(cbzImg);
+                    return true;
+                }
+                if (currentComicImageUrl != null && currentComicImageUrl.contains("epub.local/")) {
+                    openImageFromUrl(currentComicImageUrl);
+                    return true;
+                }
+                WebView.HitTestResult hit = webView.getHitTestResult();
+                if (hit != null && hit.getExtra() != null && hit.getExtra().contains("epub.local/")) {
+                    openImageFromUrl(hit.getExtra());
+                    return true;
+                }
+                return false;
+            }
+
+            @Override
             public boolean onSingleTapConfirmed(MotionEvent e) {
                 if (webView == null || webView.getWidth() <= 0) return false;
                 if (android.os.SystemClock.uptimeMillis() - lastLinkTapMs < 650L) {
@@ -912,16 +966,21 @@ public class ReaderActivity extends Activity {
         else turnPrevPage();
     }
 
+    private void openImageEntry(String entryPath) {
+        if (entryPath == null || entryPath.isEmpty()) return;
+        Intent i = new Intent(ReaderActivity.this, ImageViewerActivity.class);
+        i.putExtra(ImageViewerActivity.EXTRA_BOOK_PATH, bookPath);
+        i.putExtra(ImageViewerActivity.EXTRA_ENTRY_PATH, entryPath);
+        startActivity(i);
+    }
+
     private void openImageFromUrl(String rawUrl) {
         if (rawUrl == null || rawUrl.isEmpty()) return;
         try {
             Uri u = Uri.parse(rawUrl);
             if ("epub.local".equalsIgnoreCase(u.getHost()) && u.getPath() != null) {
                 String entryPath = EpubBook.normalizePath(URLDecoder.decode(u.getPath(), "UTF-8"));
-                Intent i = new Intent(ReaderActivity.this, ImageViewerActivity.class);
-                i.putExtra(ImageViewerActivity.EXTRA_BOOK_PATH, bookPath);
-                i.putExtra(ImageViewerActivity.EXTRA_ENTRY_PATH, entryPath);
-                startActivity(i);
+                openImageEntry(entryPath);
             }
         } catch (Exception ignored) {
         }
@@ -955,6 +1014,7 @@ public class ReaderActivity extends Activity {
         // Hide WebView completely during chapter load & vertical layout snap
         // (avoids intermediate horizontal flash and extra E-Ink waveform refresh)
         pageLoadedOnce = false;
+        currentComicImageUrl = "";
         mainHandler.removeCallbacks(relayoutRunnable);
         mainHandler.removeCallbacks(revealWebViewFallback);
         webView.setVisibility(View.INVISIBLE);
@@ -962,6 +1022,7 @@ public class ReaderActivity extends Activity {
         EpubBook.SpineItem item = epubBook.spine.get(spineIdx);
         String url = "https://epub.local/" + encodeUrlPath(item.zipPath) + (rp.s2t ? "?s2t=1" : "?s2t=0");
         webView.loadUrl(url);
+        updateSettingsButtons();
         updateBookmarkButtonState();
     }
 
@@ -1050,7 +1111,13 @@ public class ReaderActivity extends Activity {
         overallPct = Math.max(0, Math.min(100, overallPct));
 
         if (epubBook.fixedLayout) {
-            tvFooterRight.setText((currentSpine + 1) + " / " + spineCount + " 頁 · " + overallPct + "%");
+            if (totalPages == 2) {
+                boolean effRtl = isRtlEffective ^ rp.invertTap;
+                String halfLabel = (currentPage == 0) ? (effRtl ? "右半" : "左半") : (effRtl ? "左半" : "右半");
+                tvFooterRight.setText((currentSpine + 1) + " / " + spineCount + " 頁（" + halfLabel + "）· " + overallPct + "%");
+            } else {
+                tvFooterRight.setText((currentSpine + 1) + " / " + spineCount + " 頁 · " + overallPct + "%");
+            }
         } else {
             tvFooterRight.setText((currentPage + 1) + " / " + totalPages + " 頁 · " + overallPct + "%");
         }
@@ -1467,6 +1534,8 @@ public class ReaderActivity extends Activity {
 
         String js;
         if (epubBook.fixedLayout) {
+            boolean effRtl = isRtlEffective ^ rp.invertTap;
+            String splitThresh = (rp.comicSplitMode == 1) ? "1.2" : ((rp.comicSplitMode == 2) ? "1.05" : "0");
             js = "(function(){"
                     + "var vp=document.querySelector('meta[name=\"viewport\"]');"
                     + "if(!vp){vp=document.createElement('meta');vp.name='viewport';document.head.appendChild(vp);}"
@@ -1474,10 +1543,72 @@ public class ReaderActivity extends Activity {
                     + "var bt=document.getElementById('ink-boot'); if(bt) bt.remove();"
                     + "var st=document.getElementById('ink-style'); if(st) st.remove();"
                     + "st=document.createElement('style'); st.id='ink-style';"
-                    + "st.textContent='*{animation:none!important;transition:none!important;} html,body{margin:0!important;padding:0!important;width:100vw!important;height:100vh!important;overflow:hidden!important;background:" + bgHex + "!important;display:flex!important;align-items:center!important;justify-content:center!important;} body>div,body>center{max-width:100vw!important;max-height:100vh!important;margin:0!important;padding:0!important;display:flex!important;align-items:center!important;justify-content:center!important;} svg,img{max-width:100vw!important;max-height:100vh!important;width:auto!important;height:auto!important;object-fit:contain!important;}';"
+                    + "st.textContent='*{animation:none!important;transition:none!important;} html,body{margin:0!important;padding:0!important;width:100vw!important;height:100vh!important;overflow:hidden!important;background:" + bgHex + "!important;display:flex!important;align-items:center!important;justify-content:center!important;} body>div,body>center{max-width:100vw!important;max-height:100vh!important;margin:0!important;padding:0!important;display:flex!important;align-items:center!important;justify-content:center!important;} svg,img,canvas{max-width:100vw!important;max-height:100vh!important;width:auto!important;height:auto!important;object-fit:contain!important;}';"
                     + "document.head.appendChild(st);"
-                    + "window.__inkGoPage=function(p){};"
-                    + "AndroidBridge.onLayoutReady(1, 0);"
+                    + "var oldCv=document.getElementById('ink-split-canvas'); if(oldCv) oldCv.remove();"
+                    + "var thresh=" + splitThresh + ";"
+                    + "var effRtl=" + (effRtl ? "true" : "false") + ";"
+                    + "var jumpLast=" + (jumpToLastPageOnLoad ? "true" : "false") + ";"
+                    + "var restFrac=" + Math.max(-1f, pendingRestoreFraction) + ";"
+                    + "var done=false;"
+                    + "function finishSingle(){"
+                    + "  if(done) return; done=true;"
+                    + "  window.__inkGoPage=function(p){};"
+                    + "  AndroidBridge.onLayoutReady(1, 0);"
+                    + "}"
+                    + "function applyImage(srcImg){"
+                    + "  if(done) return;"
+                    + "  var nw=srcImg.naturalWidth||0, nh=srcImg.naturalHeight||0;"
+                    + "  if(srcImg.src){ AndroidBridge.setCurrentComicImageUrl(srcImg.src); }"
+                    + "  if(thresh>0 && nw>0 && nh>0 && (nw/nh)>=thresh){"
+                    + "    done=true;"
+                    + "    var kids=Array.prototype.slice.call(document.body.children);"
+                    + "    for(var i=0;i<kids.length;i++){ kids[i].style.setProperty('display','none','important'); }"
+                    + "    var halfW=Math.floor(nw/2);"
+                    + "    var remW=nw-halfW;"
+                    + "    var maxDim=2400;"
+                    + "    var sc=Math.min(1, maxDim/Math.max(remW, nh));"
+                    + "    var cw=Math.max(1, Math.round(halfW*sc));"
+                    + "    var ch=Math.max(1, Math.round(nh*sc));"
+                    + "    var cv=document.createElement('canvas'); cv.id='ink-split-canvas';"
+                    + "    cv.width=cw; cv.height=ch;"
+                    + "    cv.style.cssText='display:block!important;max-width:100vw!important;max-height:100vh!important;width:auto!important;height:auto!important;object-fit:contain!important;';"
+                    + "    document.body.appendChild(cv);"
+                    + "    var ctx=cv.getContext('2d');"
+                    + "    function drawHalf(p){"
+                    + "      var showRight=effRtl ? (p===0) : (p===1);"
+                    + "      var sx=showRight ? halfW : 0;"
+                    + "      var sw=showRight ? remW : halfW;"
+                    + "      ctx.fillStyle='#FFFFFF'; ctx.fillRect(0,0,cw,ch);"
+                    + "      ctx.drawImage(srcImg, sx, 0, sw, nh, 0, 0, cw, ch);"
+                    + "    }"
+                    + "    window.__inkGoPage=function(p){ drawHalf(p?1:0); };"
+                    + "    var sp=jumpLast ? 1 : ((restFrac>=0.5) ? 1 : 0);"
+                    + "    drawHalf(sp);"
+                    + "    AndroidBridge.onLayoutReady(2, sp);"
+                    + "  }else{"
+                    + "    finishSingle();"
+                    + "  }"
+                    + "}"
+                    + "var img=document.querySelector('img');"
+                    + "if(img){"
+                    + "  if(img.complete && img.naturalWidth>0){ applyImage(img); }"
+                    + "  else{"
+                    + "    img.addEventListener('load', function(){ applyImage(img); }, {once:true});"
+                    + "    img.addEventListener('error', function(){ finishSingle(); }, {once:true});"
+                    + "    setTimeout(finishSingle, 2500);"
+                    + "  }"
+                    + "}else{"
+                    + "  var svgImg=document.querySelector('svg image');"
+                    + "  var href=svgImg ? (svgImg.getAttribute('href') || svgImg.getAttribute('xlink:href') || '') : '';"
+                    + "  if(href){"
+                    + "    var tmp=new Image();"
+                    + "    tmp.onload=function(){ applyImage(tmp); };"
+                    + "    tmp.onerror=function(){ finishSingle(); };"
+                    + "    tmp.src=href;"
+                    + "    setTimeout(finishSingle, 2500);"
+                    + "  }else{ finishSingle(); }"
+                    + "}"
                     + "})();";
         } else {
             int fontPx = rp.fontSizeSp;
@@ -1525,11 +1656,14 @@ public class ReaderActivity extends Activity {
                     + "  stride=W;"
                     + "  st.textContent=baseCss"
                     + "    +'*{animation:none!important;transition:none!important;}'"
-                    + "    +'html{height:'+H+'px!important;width:100vw!important;overflow:hidden!important;background:" + bgHex + "!important;color:" + fgHex + "!important;margin:0!important;padding:0!important;}'"
+                    + "    +'html{height:'+H+'px!important;width:100vw!important;overflow:hidden!important;background:" + bgHex + "!important;color:" + fgHex + "!important;margin:0!important;padding:0!important;font-size:'+fpx+'px!important;}'"
                     + "    +'body{margin:0!important;padding:'+m+'px '+m+'px!important;width:'+W+'px!important;height:'+H+'px!important;box-sizing:border-box!important;overflow:visible!important;'"
                     + "    +'column-width:'+colW+'px!important;column-gap:'+(2*m)+'px!important;column-fill:auto!important;'"
-                    + "    +'font-size:'+fpx+'px'+extraImp+';line-height:'+lh+extraImp+';letter-spacing:'+lsp+'!important;font-family:" + fontFamilyVal + "'+extraImp+';background:" + bgHex + "!important;color:" + fgHex + "'+extraImp+';writing-mode:horizontal-tb!important;}'"
+                    + "    +'font-size:'+fpx+'px!important;line-height:'+lh+extraImp+';letter-spacing:'+lsp+'!important;font-family:" + fontFamilyVal + "'+extraImp+';background:" + bgHex + "!important;color:" + fgHex + "'+extraImp+';writing-mode:horizontal-tb!important;}'"
                     + "    +'p{margin-top:0!important;margin-bottom:'+paraPx+'px!important;line-height:'+lh+'!important;letter-spacing:'+lsp+'!important;text-indent:'+indEm+'em!important;}'"
+                    + "    +'body,body *{overflow-wrap:anywhere!important;word-wrap:break-word!important;}'"
+                    + "    +'p,div,h1,h2,h3,h4,blockquote,li,pre,code{max-width:100%!important;box-sizing:border-box!important;}'"
+                    + "    +'pre{white-space:pre-wrap!important;}'"
                     + "    +(ovCss?'body *{font-family:" + fontFamilyVal + "!important;font-size:inherit!important;line-height:inherit!important;color:" + fgHex + "!important;background-color:transparent!important;}':'')"
                     + "    +'" + forceFontCss + "'"
                     + "    +'" + boldCss + "'"
@@ -1541,11 +1675,13 @@ public class ReaderActivity extends Activity {
                     + "  var lineStep=Math.max(20, Math.round(fpx * Math.max(lh, isRuby ? 1.95 : lh)));"
                     + "  st.textContent=baseCss"
                     + "    +'*{animation:none!important;transition:none!important;}'"
-                    + "    +'html,body{height:'+H+'px!important;width:'+W+'px!important;overflow:hidden!important;background:" + bgHex + "!important;color:" + fgHex + "!important;margin:0!important;padding:0!important;writing-mode:horizontal-tb!important;}'"
+                    + "    +'html,body{height:'+H+'px!important;width:'+W+'px!important;overflow:hidden!important;background:" + bgHex + "!important;color:" + fgHex + "!important;margin:0!important;padding:0!important;writing-mode:horizontal-tb!important;font-size:'+fpx+'px!important;}'"
                     + "    +'#ink-stage{position:absolute!important;top:0!important;right:0!important;height:'+H+'px!important;min-width:'+W+'px!important;box-sizing:border-box!important;padding:'+m+'px '+m+'px!important;margin:0!important;overflow:visible!important;'"
                     + "    +'writing-mode:vertical-rl!important;-webkit-writing-mode:vertical-rl!important;'"
-                    + "    +'font-size:'+fpx+'px'+extraImp+';line-height:'+lineStep+'px'+extraImp+';letter-spacing:'+lsp+'!important;font-family:" + fontFamilyVal + "'+extraImp+';background:" + bgHex + "!important;color:" + fgHex + "'+extraImp+';}'"
+                    + "    +'font-size:'+fpx+'px!important;line-height:'+lineStep+'px'+extraImp+';letter-spacing:'+lsp+'!important;font-family:" + fontFamilyVal + "'+extraImp+';background:" + bgHex + "!important;color:" + fgHex + "'+extraImp+';}'"
                     + "    +'#ink-stage p{margin-top:0!important;margin-bottom:0!important;margin-right:0!important;margin-left:'+paraPx+'px!important;line-height:'+lineStep+'px!important;letter-spacing:'+lsp+'!important;text-indent:'+indEm+'em!important;}'"
+                    + "    +'#ink-stage,#ink-stage *{overflow-wrap:anywhere!important;word-wrap:break-word!important;}'"
+                    + "    +'#ink-stage pre{white-space:pre-wrap!important;}'"
                     + "    +(ovCss?'#ink-stage *{font-family:" + fontFamilyVal + "!important;font-size:inherit!important;line-height:'+lineStep+'px!important;color:" + fgHex + "!important;background-color:transparent!important;}':'')"
                     + "    +'" + forceFontCss + "'"
                     + "    +'" + boldCss + "'"
@@ -1821,6 +1957,11 @@ public class ReaderActivity extends Activity {
                     openImageFromUrl(rawUrl);
                 }
             });
+        }
+
+        @JavascriptInterface
+        public void setCurrentComicImageUrl(final String rawUrl) {
+            currentComicImageUrl = (rawUrl != null) ? rawUrl : "";
         }
 
         @JavascriptInterface

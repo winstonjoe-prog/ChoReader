@@ -155,6 +155,7 @@ public class BookStore {
         public String theme = "white";      // "white", "warm", "dark"
         public boolean overrideCss = false;
         public boolean invertTap = false;
+        public int comicSplitMode = 1;      // 0=關閉, 1=自動(1.2), 2=寬鬆(1.05)
         public boolean s2t = false;
         public boolean boldText = false;
         public boolean shelfGrid = true;
@@ -192,6 +193,7 @@ public class BookStore {
         rp.theme = prefs.getString("rp_theme", "white");
         rp.overrideCss = prefs.getBoolean("rp_overrideCss", false);
         rp.invertTap = prefs.getBoolean("rp_invertTap", false);
+        rp.comicSplitMode = prefs.getInt("rp_comicSplitMode", 1);
         rp.s2t = false; // Per-book setting via getBookS2t(bookPath)
         rp.boldText = prefs.getBoolean("rp_boldText", false);
         rp.shelfGrid = prefs.getBoolean("rp_shelfGrid", true);
@@ -212,6 +214,7 @@ public class BookStore {
                 .putString("rp_theme", rp.theme)
                 .putBoolean("rp_overrideCss", rp.overrideCss)
                 .putBoolean("rp_invertTap", rp.invertTap)
+                .putInt("rp_comicSplitMode", rp.comicSplitMode)
                 .putBoolean("rp_boldText", rp.boldText)
                 .putBoolean("rp_shelfGrid", rp.shelfGrid)
                 .putString("rp_shelfSort", rp.shelfSort)

@@ -21,6 +21,8 @@ import java.net.URLDecoder;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.Enumeration;
 import java.util.HashMap;
 import java.util.List;
@@ -127,14 +129,18 @@ public class EpubBook implements Closeable {
 
     private final File file;
     public final boolean isTxt;
+    public final boolean isZipTxt;
+    public final boolean isCbz;
     public final boolean isMobi;
     public boolean isKf8 = false;
     public String detectedEncoding = "UTF-8";
-    private final ZipFile zipFile;
+    private ZipFile zipFile;
     private final MobiAzw3Parser mobiParser;
     private final Map<String, ZipEntry> entryMap = new HashMap<>();
     private final Map<String, ZipEntry> lowerEntryMap = new HashMap<>();
     private final Map<String, TxtChapter> txtChaptersByPath = new HashMap<>();
+    private final Map<String, String> cbzPageImageByPath = new HashMap<>();
+    private final List<String> cbzImagePaths = new ArrayList<>();
 
     public String title = "";
     public String author = "";
@@ -155,6 +161,14 @@ public class EpubBook implements Closeable {
         return f != null && f.getName().toLowerCase(Locale.US).endsWith(".txt");
     }
 
+    public static boolean isZipFile(File f) {
+        return f != null && f.getName().toLowerCase(Locale.US).endsWith(".zip");
+    }
+
+    public static boolean isCbzFile(File f) {
+        return f != null && f.getName().toLowerCase(Locale.US).endsWith(".cbz");
+    }
+
     public static boolean isMobiOrAzw3File(File f) {
         if (f == null) return false;
         return isMobiOrAzw3Name(f.getName());
@@ -170,7 +184,8 @@ public class EpubBook implements Closeable {
     public static boolean isSupportedBookFile(File f) {
         if (f == null) return false;
         String l = f.getName().toLowerCase(Locale.US);
-        return l.endsWith(".epub") || l.endsWith(".txt") || isMobiOrAzw3Name(l);
+        return l.endsWith(".epub") || l.endsWith(".txt") || l.endsWith(".zip")
+                || l.endsWith(".cbz") || isMobiOrAzw3Name(l);
     }
 
     public static String getFormatBadge(String path) {
@@ -179,15 +194,22 @@ public class EpubBook implements Closeable {
         if (l.endsWith(".azw3") || l.endsWith(".kf8")) return "AZW3";
         if (l.endsWith(".mobi") || l.endsWith(".prc")) return "MOBI";
         if (l.endsWith(".azw")) return "AZW";
+        if (l.endsWith(".cbz")) return "CBZ";
+        if (l.endsWith(".zip")) return "TXT·ZIP";
         if (l.endsWith(".txt")) return "TXT";
         return "EPUB";
     }
 
     public EpubBook(File file) throws IOException {
         this.file = file;
-        this.isTxt = isTxtFile(file);
-        this.isMobi = !this.isTxt && isMobiOrAzw3File(file);
-        if (this.isTxt) {
+        boolean plainTxt = isTxtFile(file);
+        boolean cbzCandidate = !plainTxt && isCbzFile(file);
+        boolean zipCandidate = !plainTxt && !cbzCandidate && isZipFile(file);
+        this.isMobi = !plainTxt && !cbzCandidate && !zipCandidate && isMobiOrAzw3File(file);
+
+        boolean parsedAsZipTxt = false;
+        boolean parsedAsCbz = false;
+        if (plainTxt) {
             this.zipFile = null;
             this.mobiParser = null;
             parseTxtBook();
@@ -195,19 +217,89 @@ public class EpubBook implements Closeable {
             this.zipFile = null;
             this.mobiParser = new MobiAzw3Parser(file);
             loadFromMobiParser();
+        } else if (cbzCandidate) {
+            this.mobiParser = null;
+            this.zipFile = openZipWithCharsetFallback(file);
+            indexZipEntries();
+            parseCbzBook();
+            parsedAsCbz = true;
+        } else if (zipCandidate) {
+            this.mobiParser = null;
+            this.zipFile = openZipWithCharsetFallback(file);
+            indexZipEntries();
+            if (findOpfPath() != null) {
+                parseOpf();
+                parseToc();
+            } else if (hasAnyZipTxtEntry()) {
+                parseZipTxtBook();
+                parsedAsZipTxt = true;
+                try { this.zipFile.close(); } catch (Exception ignored) {}
+                this.zipFile = null;
+            } else if (hasAnyZipImageEntry()) {
+                parseCbzBook();
+                parsedAsCbz = true;
+            } else {
+                try { this.zipFile.close(); } catch (Exception ignored) {}
+                this.zipFile = null;
+                throw new IOException("此 ZIP 壓縮檔內沒有找到 TXT 文字檔或漫畫圖片");
+            }
         } else {
             this.mobiParser = null;
-            this.zipFile = new ZipFile(file);
+            this.zipFile = openZipWithCharsetFallback(file);
             indexZipEntries();
             parseOpf();
             parseToc();
         }
+        this.isZipTxt = parsedAsZipTxt;
+        this.isCbz = parsedAsCbz;
+        this.isTxt = plainTxt || parsedAsZipTxt;
+
         if (title == null || title.trim().isEmpty()) {
             String n = file.getName();
             int dot = n.lastIndexOf('.');
             if (dot > 0) n = n.substring(0, dot);
             title = n;
         }
+    }
+
+    public String getCbzImagePath(int spineIdx) {
+        if (!isCbz || spineIdx < 0 || spineIdx >= cbzImagePaths.size()) return null;
+        return cbzImagePaths.get(spineIdx);
+    }
+
+    private static ZipFile openZipWithCharsetFallback(File file) throws IOException {
+        Charset[] candidates = new Charset[]{
+                StandardCharsets.UTF_8,
+                safeCharset("GB18030", StandardCharsets.UTF_8),
+                safeCharset("Big5", StandardCharsets.UTF_8)
+        };
+        IOException lastIo = null;
+        for (Charset cs : candidates) {
+            ZipFile zf = null;
+            try {
+                zf = new ZipFile(file, cs);
+                // Probe every entry name to catch MALFORMED UTF-8 immediately
+                Enumeration<? extends ZipEntry> en = zf.entries();
+                while (en.hasMoreElements()) {
+                    en.nextElement().getName();
+                }
+                return zf;
+            } catch (IllegalArgumentException badName) {
+                if (zf != null) {
+                    try { zf.close(); } catch (Exception ignored) {}
+                }
+            } catch (IOException ioe) {
+                if (zf != null) {
+                    try { zf.close(); } catch (Exception ignored) {}
+                }
+                lastIo = ioe;
+                // Continue trying GB18030 / Big5 because JDK/Android may throw ZipException("bad entry name") for non-UTF8 filenames
+            }
+        }
+        if (lastIo != null) {
+            throw new IOException("無法開啟 ZIP 壓縮檔（可能已損毀或格式不支援）：" + lastIo.getMessage(), lastIo);
+        }
+        return new ZipFile(file);
     }
 
     private void loadFromMobiParser() {
@@ -284,6 +376,13 @@ public class EpubBook implements Closeable {
             if (html == null) return null;
             return new ByteArrayInputStream(html.getBytes(StandardCharsets.UTF_8));
         }
+        if (isCbz) {
+            String norm = normalizePath(path);
+            String imgPath = cbzPageImageByPath.get(norm);
+            if (imgPath != null) {
+                return new ByteArrayInputStream(buildCbzPageHtml(imgPath).getBytes(StandardCharsets.UTF_8));
+            }
+        }
         if (isMobi) {
             byte[] b = mobiParser.readResourceBytes(normalizePath(path));
             if (b == null) return null;
@@ -298,6 +397,13 @@ public class EpubBook implements Closeable {
         if (isTxt) {
             String html = readEntryText(path);
             return html != null ? html.getBytes(StandardCharsets.UTF_8) : null;
+        }
+        if (isCbz) {
+            String norm = normalizePath(path);
+            String imgPath = cbzPageImageByPath.get(norm);
+            if (imgPath != null) {
+                return buildCbzPageHtml(imgPath).getBytes(StandardCharsets.UTF_8);
+            }
         }
         if (isMobi) {
             return mobiParser.readResourceBytes(normalizePath(path));
@@ -324,6 +430,12 @@ public class EpubBook implements Closeable {
             if (ch == null) return null;
             return buildTxtChapterHtml(ch);
         }
+        if (isCbz) {
+            String imgPath = cbzPageImageByPath.get(normalizePath(path));
+            if (imgPath != null) {
+                return buildCbzPageHtml(imgPath);
+            }
+        }
         if (isMobi) {
             return mobiParser.readResourceText(normalizePath(path));
         }
@@ -343,78 +455,241 @@ public class EpubBook implements Closeable {
         title = baseName;
 
         List<TxtChapter> chapters = new ArrayList<>();
-        String curTitle = null;
-        StringBuilder curBody = new StringBuilder();
-        int partNum = 1;
-        boolean sawAnyHeading = false;
-
-        BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(file), cs), 32768);
+        FileInputStream fis = new FileInputStream(file);
         try {
-            String line;
-            boolean firstLine = true;
-            while ((line = br.readLine()) != null) {
-                if (firstLine) {
-                    firstLine = false;
-                    if (line.length() > 0 && line.charAt(0) == '\uFEFF') {
-                        line = line.substring(1);
-                    }
-                }
-                String trimmed = trimCjkWhitespace(line);
-                if (trimmed.isEmpty()) continue;
-
-                String heading = extractTxtChapterHeading(trimmed);
-                if (heading != null) {
-                    sawAnyHeading = true;
-                    if (curBody.length() > 0) {
-                        String t = (curTitle != null && !curTitle.isEmpty()) ? curTitle : "前言";
-                        chapters.add(new TxtChapter(partNum > 1 ? (t + "（" + partNum + "）") : t, curBody.toString()));
-                        curBody.setLength(0);
-                        curTitle = heading;
-                        partNum = 1;
-                    } else if (curTitle != null && !curTitle.isEmpty()) {
-                        // Consecutive headings (e.g., Volume + Chapter)
-                        if (curTitle.length() + heading.length() < 42) {
-                            curTitle = curTitle + " · " + heading;
-                        } else {
-                            curTitle = heading;
-                        }
-                    } else {
-                        curTitle = heading;
-                    }
-                    continue;
-                }
-
-                if (curBody.length() > 0) curBody.append('\n');
-                curBody.append(trimmed);
-
-                if (curBody.length() >= TXT_MAX_CHARS_PER_CHAPTER) {
-                    String t;
-                    if (curTitle != null && !curTitle.isEmpty()) {
-                        t = (partNum == 1) ? curTitle : (curTitle + "（" + partNum + "）");
-                    } else {
-                        t = "第 " + (chapters.size() + 1) + " 節";
-                    }
-                    chapters.add(new TxtChapter(t, curBody.toString()));
-                    curBody.setLength(0);
-                    partNum++;
-                }
-            }
+            parseTxtStream(fis, cs, baseName, null, chapters);
         } finally {
-            br.close();
+            fis.close();
+        }
+        populateTxtSpine(chapters);
+    }
+
+    private boolean hasAnyZipTxtEntry() {
+        for (String p : entryMap.keySet()) {
+            String lower = p.toLowerCase(Locale.US);
+            if (!lower.endsWith(".txt")) continue;
+            if (lower.startsWith("__macosx/") || lower.contains("/__macosx/")) continue;
+            if (leafName(p).startsWith("._")) continue;
+            return true;
+        }
+        return false;
+    }
+
+    private boolean hasAnyZipImageEntry() {
+        for (String p : entryMap.keySet()) {
+            if (isComicImagePath(p)) return true;
+        }
+        return false;
+    }
+
+    private static boolean isComicImagePath(String normPath) {
+        if (normPath == null || normPath.isEmpty()) return false;
+        String lower = normPath.toLowerCase(Locale.US);
+        if (lower.startsWith("__macosx/") || lower.contains("/__macosx/")) return false;
+        if (leafName(normPath).startsWith("._")) return false;
+        return lower.endsWith(".jpg") || lower.endsWith(".jpeg")
+                || lower.endsWith(".png") || lower.endsWith(".webp")
+                || lower.endsWith(".gif") || lower.endsWith(".bmp");
+    }
+
+    private void parseCbzBook() throws IOException {
+        String baseName = file.getName();
+        int dot = baseName.lastIndexOf('.');
+        if (dot > 0) baseName = baseName.substring(0, dot);
+        title = baseName;
+        fixedLayout = true;
+        pageProgression = "rtl"; // Default manga right-to-left (user can toggle anytime in settings)
+
+        List<String> imgs = new ArrayList<>();
+        for (String p : entryMap.keySet()) {
+            if (isComicImagePath(p)) imgs.add(p);
+        }
+        if (imgs.isEmpty()) {
+            throw new IOException("此漫畫壓縮檔內沒有找到任何圖片（支援 JPG / PNG / WebP / GIF）");
         }
 
-        if (curBody.length() > 0 || chapters.isEmpty()) {
-            String t;
-            if (curTitle != null && !curTitle.isEmpty()) {
-                t = (partNum == 1) ? curTitle : (curTitle + "（" + partNum + "）");
-            } else if (!sawAnyHeading && chapters.isEmpty()) {
-                t = baseName;
-            } else {
-                t = "第 " + (chapters.size() + 1) + " 節";
+        Collections.sort(imgs, new Comparator<String>() {
+            @Override
+            public int compare(String a, String b) {
+                return compareNatural(a, b);
             }
-            chapters.add(new TxtChapter(t, curBody.toString()));
+        });
+
+        // Probe first image to detect password-protected CBZ/ZIP cleanly on import
+        ZipEntry firstEntry = findEntry(imgs.get(0));
+        if (firstEntry != null) {
+            try {
+                InputStream testIs = zipFile.getInputStream(firstEntry);
+                try {
+                    byte[] tmp = new byte[16];
+                    testIs.read(tmp);
+                } finally {
+                    testIs.close();
+                }
+            } catch (IOException ioe) {
+                String msg = ioe.getMessage() != null ? ioe.getMessage().toLowerCase(Locale.US) : "";
+                if (msg.contains("encrypt") || msg.contains("password")) {
+                    throw new IOException("此漫畫壓縮檔受密碼保護，無法直接開啟", ioe);
+                }
+                throw new IOException("無法讀取漫畫壓縮檔圖片（可能已加密或損毀）：" + ioe.getMessage(), ioe);
+            }
         }
 
+        coverZipPath = imgs.get(0);
+        cbzImagePaths.clear();
+        cbzPageImageByPath.clear();
+
+        // Check if images are organized into multiple subfolders (manga chapters/volumes)
+        Map<String, Integer> folderFirstPage = new java.util.LinkedHashMap<>();
+        for (int i = 0; i < imgs.size(); i++) {
+            String imgPath = imgs.get(i);
+            String vpath = String.format(Locale.US, "cbz_page_%05d.xhtml", i);
+            cbzImagePaths.add(imgPath);
+            cbzPageImageByPath.put(vpath, imgPath);
+            spine.add(new SpineItem(i, "cbz_" + i, vpath, "application/xhtml+xml"));
+            spineIndexByPath.put(vpath, i);
+
+            int slash = imgPath.lastIndexOf('/');
+            if (slash > 0) {
+                String folder = imgPath.substring(0, slash);
+                if (!folderFirstPage.containsKey(folder)) {
+                    folderFirstPage.put(folder, i);
+                }
+            }
+        }
+
+        if (folderFirstPage.size() > 1) {
+            for (Map.Entry<String, Integer> en : folderFirstPage.entrySet()) {
+                int spIdx = en.getValue();
+                String folderLabel = leafName(en.getKey());
+                toc.add(new TocItem(folderLabel, spine.get(spIdx).zipPath, "", spIdx, 0));
+            }
+        } else {
+            for (int i = 0; i < spine.size(); i++) {
+                toc.add(new TocItem("第 " + (i + 1) + " 頁", spine.get(i).zipPath, "", i, 0));
+            }
+        }
+    }
+
+    private static String buildCbzPageHtml(String imgZipPath) {
+        String encoded = encodeZipPathForUrl(imgZipPath);
+        return "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+                + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no\">"
+                + "</head><body><img src=\"" + encoded + "\" alt=\"\"/></body></html>";
+    }
+
+    private static String encodeZipPathForUrl(String path) {
+        StringBuilder sb = new StringBuilder(path.length() + 16);
+        byte[] bytes = path.getBytes(StandardCharsets.UTF_8);
+        for (byte b : bytes) {
+            int v = b & 0xFF;
+            if ((v >= 'a' && v <= 'z') || (v >= 'A' && v <= 'Z') || (v >= '0' && v <= '9')
+                    || v == '/' || v == '-' || v == '_' || v == '.' || v == '~') {
+                sb.append((char) v);
+            } else {
+                sb.append(String.format(Locale.US, "%%%02X", v));
+            }
+        }
+        return sb.toString();
+    }
+
+    private void parseZipTxtBook() throws IOException {
+        String zipBaseName = file.getName();
+        if (zipBaseName.toLowerCase(Locale.US).endsWith(".zip")) {
+            zipBaseName = zipBaseName.substring(0, zipBaseName.length() - 4);
+        }
+        title = zipBaseName;
+
+        List<ZipEntry> txtEntries = new ArrayList<>();
+        Enumeration<? extends ZipEntry> en = zipFile.entries();
+        while (en.hasMoreElements()) {
+            ZipEntry e = en.nextElement();
+            if (e.isDirectory()) continue;
+            String norm = normalizePath(e.getName());
+            String lower = norm.toLowerCase(Locale.US);
+            if (!lower.endsWith(".txt")) continue;
+            if (lower.startsWith("__macosx/") || lower.contains("/__macosx/")) continue;
+            String leaf = leafName(norm);
+            if (leaf.startsWith("._")) continue;
+            txtEntries.add(e);
+        }
+
+        if (txtEntries.isEmpty()) {
+            throw new IOException("此 ZIP 壓縮檔內沒有找到任何 TXT 文字檔");
+        }
+
+        // Plan A: Auto-filter tiny (< 1KB) readme/ad/disclaimer TXT files when main book TXT exists
+        if (txtEntries.size() > 1) {
+            boolean hasMainTxt = false;
+            for (ZipEntry e : txtEntries) {
+                if (e.getSize() < 0 || e.getSize() >= 2048) {
+                    hasMainTxt = true;
+                    break;
+                }
+            }
+            if (hasMainTxt) {
+                List<ZipEntry> filtered = new ArrayList<>();
+                for (ZipEntry e : txtEntries) {
+                    if (e.getSize() >= 0 && e.getSize() < 1024 && isReadmeOrAdTxt(leafName(normalizePath(e.getName())))) {
+                        continue;
+                    }
+                    filtered.add(e);
+                }
+                if (!filtered.isEmpty()) {
+                    txtEntries = filtered;
+                }
+            }
+        }
+
+        // Natural numeric sort (e.g., 第2卷 < 第10卷, 01.txt < 02.txt < 10.txt)
+        Collections.sort(txtEntries, new Comparator<ZipEntry>() {
+            @Override
+            public int compare(ZipEntry a, ZipEntry b) {
+                return compareNatural(normalizePath(a.getName()), normalizePath(b.getName()));
+            }
+        });
+
+        boolean multiVol = txtEntries.size() > 1;
+        List<TxtChapter> allChapters = new ArrayList<>();
+        String firstEnc = null;
+
+        for (ZipEntry entry : txtEntries) {
+            Charset cs;
+            try {
+                InputStream sampleIn = zipFile.getInputStream(entry);
+                try {
+                    cs = detectTxtCharsetFromStream(sampleIn, entry.getSize());
+                } finally {
+                    sampleIn.close();
+                }
+            } catch (IOException ioe) {
+                String msg = ioe.getMessage() != null ? ioe.getMessage().toLowerCase(Locale.US) : "";
+                if (msg.contains("encrypt") || msg.contains("password")) {
+                    throw new IOException("此 ZIP 壓縮檔受密碼保護，無法直接開啟", ioe);
+                }
+                throw new IOException("無法讀取 ZIP 內的 TXT（可能已加密或損毀）：" + ioe.getMessage(), ioe);
+            }
+            if (firstEnc == null) firstEnc = cs.name();
+
+            String entryLeaf = leafName(normalizePath(entry.getName()));
+            String volName = entryLeaf.toLowerCase(Locale.US).endsWith(".txt")
+                    ? entryLeaf.substring(0, entryLeaf.length() - 4) : entryLeaf;
+            String fallbackTitle = multiVol ? volName : zipBaseName;
+            String volPrefix = multiVol ? volName : null;
+
+            InputStream is = zipFile.getInputStream(entry);
+            try {
+                parseTxtStream(is, cs, fallbackTitle, volPrefix, allChapters);
+            } finally {
+                is.close();
+            }
+        }
+
+        detectedEncoding = (firstEnc != null) ? firstEnc : "UTF-8";
+        populateTxtSpine(allChapters);
+    }
+
+    private void populateTxtSpine(List<TxtChapter> chapters) {
         for (int i = 0; i < chapters.size(); i++) {
             TxtChapter ch = chapters.get(i);
             String vpath = String.format(Locale.US, "txt_chap_%04d.xhtml", i);
@@ -423,6 +698,129 @@ public class EpubBook implements Closeable {
             spineIndexByPath.put(vpath, i);
             toc.add(new TocItem(ch.title, vpath, "", i, 0));
         }
+    }
+
+    private static void parseTxtStream(InputStream is, Charset cs, String fallbackTitle,
+                                       String volumePrefix, List<TxtChapter> outChapters) throws IOException {
+        int startCount = outChapters.size();
+        String curTitle = null;
+        StringBuilder curBody = new StringBuilder();
+        int partNum = 1;
+        boolean sawAnyHeading = false;
+
+        BufferedReader br = new BufferedReader(new InputStreamReader(is, cs), 32768);
+        String line;
+        boolean firstLine = true;
+        while ((line = br.readLine()) != null) {
+            if (firstLine) {
+                firstLine = false;
+                if (line.length() > 0 && line.charAt(0) == '\uFEFF') {
+                    line = line.substring(1);
+                }
+            }
+            String trimmed = trimCjkWhitespace(line);
+            if (trimmed.isEmpty()) continue;
+
+            String heading = extractTxtChapterHeading(trimmed);
+            if (heading != null) {
+                sawAnyHeading = true;
+                if (curBody.length() > 0) {
+                    String t = (curTitle != null && !curTitle.isEmpty()) ? curTitle : "前言";
+                    outChapters.add(new TxtChapter(partNum > 1 ? (t + "（" + partNum + "）") : t, curBody.toString()));
+                    curBody.setLength(0);
+                    curTitle = heading;
+                    partNum = 1;
+                } else if (curTitle != null && !curTitle.isEmpty()) {
+                    if (curTitle.length() + heading.length() < 42) {
+                        curTitle = curTitle + " · " + heading;
+                    } else {
+                        curTitle = heading;
+                    }
+                } else {
+                    curTitle = heading;
+                }
+                continue;
+            }
+
+            if (curBody.length() > 0) curBody.append('\n');
+            curBody.append(trimmed);
+
+            if (curBody.length() >= TXT_MAX_CHARS_PER_CHAPTER) {
+                String t;
+                if (curTitle != null && !curTitle.isEmpty()) {
+                    t = (partNum == 1) ? curTitle : (curTitle + "（" + partNum + "）");
+                } else if (volumePrefix != null && !volumePrefix.isEmpty()) {
+                    t = (partNum == 1) ? volumePrefix : (volumePrefix + "（" + partNum + "）");
+                } else {
+                    t = "第 " + (outChapters.size() + 1) + " 節";
+                }
+                outChapters.add(new TxtChapter(t, curBody.toString()));
+                curBody.setLength(0);
+                partNum++;
+            }
+        }
+
+        if (curBody.length() > 0 || outChapters.size() == startCount) {
+            String t;
+            if (curTitle != null && !curTitle.isEmpty()) {
+                t = (partNum == 1) ? curTitle : (curTitle + "（" + partNum + "）");
+            } else if (!sawAnyHeading && outChapters.size() == startCount) {
+                t = fallbackTitle;
+            } else if (volumePrefix != null && !volumePrefix.isEmpty()) {
+                t = (partNum == 1) ? volumePrefix : (volumePrefix + "（" + partNum + "）");
+            } else {
+                t = "第 " + (outChapters.size() + 1) + " 節";
+            }
+            outChapters.add(new TxtChapter(t, curBody.toString()));
+        }
+
+        // For multi-TXT ZIP volumes, tag the first chapter of each volume so TOC clearly marks volume boundaries
+        if (volumePrefix != null && !volumePrefix.isEmpty() && outChapters.size() > startCount) {
+            TxtChapter first = outChapters.get(startCount);
+            if (first.title != null && !first.title.contains(volumePrefix)) {
+                outChapters.set(startCount, new TxtChapter("【" + volumePrefix + "】" + first.title, first.bodyText));
+            }
+        }
+    }
+
+    private static String leafName(String normPath) {
+        int slash = normPath.lastIndexOf('/');
+        return (slash >= 0) ? normPath.substring(slash + 1) : normPath;
+    }
+
+    private static boolean isReadmeOrAdTxt(String name) {
+        String l = name.toLowerCase(Locale.US);
+        return l.contains("readme") || l.contains("說明") || l.contains("说明")
+                || l.contains("免責") || l.contains("免责") || l.contains("聲明") || l.contains("声明")
+                || l.contains("廣告") || l.contains("广告") || l.contains("網址") || l.contains("网址")
+                || l.contains("下載") || l.contains("下载") || l.contains("論壇") || l.contains("论坛")
+                || l.contains("info") || l.contains("notice");
+    }
+
+    private static int compareNatural(String a, String b) {
+        int ia = 0, ib = 0;
+        int la = a.length(), lb = b.length();
+        while (ia < la && ib < lb) {
+            char ca = a.charAt(ia);
+            char cb = b.charAt(ib);
+            if (ca >= '0' && ca <= '9' && cb >= '0' && cb <= '9') {
+                int sa = ia, sb = ib;
+                while (ia < la && a.charAt(ia) >= '0' && a.charAt(ia) <= '9') ia++;
+                while (ib < lb && b.charAt(ib) >= '0' && b.charAt(ib) <= '9') ib++;
+                String na = a.substring(sa, ia).replaceFirst("^0+", "");
+                String nb = b.substring(sb, ib).replaceFirst("^0+", "");
+                if (na.length() != nb.length()) return Integer.compare(na.length(), nb.length());
+                int cmp = na.compareTo(nb);
+                if (cmp != 0) return cmp;
+            } else {
+                char lca = Character.toLowerCase(ca);
+                char lcb = Character.toLowerCase(cb);
+                if (lca != lcb) return Character.compare(lca, lcb);
+                ia++;
+                ib++;
+            }
+        }
+        return Integer.compare(la - ia, lb - ib);
     }
 
     private static String extractTxtChapterHeading(String line) {
@@ -518,19 +916,27 @@ public class EpubBook implements Closeable {
     }
 
     private static Charset detectTxtCharset(File file) throws IOException {
-        byte[] sample = new byte[65536];
-        int n = 0;
         FileInputStream fis = new FileInputStream(file);
         try {
-            int r;
-            while (n < sample.length && (r = fis.read(sample, n, sample.length - n)) > 0) {
-                n += r;
-            }
+            return detectTxtCharsetFromStream(fis, file.length());
         } finally {
             fis.close();
         }
-        if (n == 0) return StandardCharsets.UTF_8;
+    }
 
+    private static Charset detectTxtCharsetFromStream(InputStream is, long knownTotalSize) throws IOException {
+        byte[] sample = new byte[65536];
+        int n = 0;
+        int r;
+        while (n < sample.length && (r = is.read(sample, n, sample.length - n)) > 0) {
+            n += r;
+        }
+        if (n == 0) return StandardCharsets.UTF_8;
+        boolean truncated = (knownTotalSize > n) || (knownTotalSize < 0 && n == sample.length);
+        return detectTxtCharsetFromSample(sample, n, truncated);
+    }
+
+    private static Charset detectTxtCharsetFromSample(byte[] sample, int n, boolean truncated) {
         // 1. Check BOM
         if (n >= 3 && (sample[0] & 0xFF) == 0xEF && (sample[1] & 0xFF) == 0xBB && (sample[2] & 0xFF) == 0xBF) {
             return StandardCharsets.UTF_8;
@@ -543,7 +949,6 @@ public class EpubBook implements Closeable {
         }
 
         // 2. Strict UTF-8 validation
-        boolean truncated = file.length() > n;
         if (isValidUtf8(sample, n, truncated)) {
             return StandardCharsets.UTF_8;
         }

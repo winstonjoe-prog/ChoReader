@@ -276,7 +276,7 @@ public class ShelfActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         tvEmpty = new TextView(this);
-        tvEmpty.setText("書櫃目前沒有書籍\n\n請點擊右上角「＋ 匯入書籍」挑選想看的書籍（可多選）\n支援 EPUB / AZW3 / MOBI / TXT 格式\n或直接從檔案總管點選電子書以「卓閱」開啟\n\n（長按書櫃內的書籍可隨時從書櫃移除）");
+        tvEmpty.setText("書櫃目前沒有書籍\n\n請點擊右上角「＋ 匯入書籍」挑選想看的書籍（可多選）\n支援 EPUB / AZW3 / MOBI / CBZ / TXT / ZIP 格式\n或直接從檔案總管點選電子書以「卓閱」開啟\n\n（長按書櫃內的書籍可隨時從書櫃移除）");
         tvEmpty.setTextColor(Color.parseColor("#555555"));
         tvEmpty.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         tvEmpty.setGravity(Gravity.CENTER);
@@ -366,18 +366,22 @@ public class ShelfActivity extends Activity {
                             else if (dl.endsWith(".azw")) detectedExt = ".azw";
                             else if (dl.endsWith(".kf8")) detectedExt = ".kf8";
                             else if (dl.endsWith(".prc")) detectedExt = ".prc";
+                            else if (dl.endsWith(".cbz")) detectedExt = ".cbz";
                             else if (dl.endsWith(".txt")) detectedExt = ".txt";
+                            else if (dl.endsWith(".zip")) detectedExt = ".zip";
                         }
                         if (detectedExt == null && mime != null) {
                             String ml = mime.toLowerCase(Locale.US);
                             if (ml.contains("epub")) detectedExt = ".epub";
                             else if (ml.contains("mobi8") || ml.contains("kf8")) detectedExt = ".azw3";
                             else if (ml.contains("mobipocket") || ml.contains("amazon.ebook")) detectedExt = ".mobi";
+                            else if (ml.contains("comicbook+zip") || ml.contains("cbz")) detectedExt = ".cbz";
+                            else if (ml.contains("zip")) detectedExt = ".zip";
                             else if (ml.startsWith("text/")) detectedExt = ".txt";
                         }
                         if (detectedExt == null) {
                             if (firstError == null) {
-                                firstError = "不支援的檔案格式（僅支援 EPUB / AZW3 / MOBI / TXT）";
+                                firstError = "不支援的檔案格式（僅支援 EPUB / AZW3 / MOBI / CBZ / TXT / ZIP）";
                             }
                             continue;
                         }
@@ -439,7 +443,7 @@ public class ShelfActivity extends Activity {
                         } else {
                             String msg = (errMsg != null && !errMsg.trim().isEmpty())
                                     ? errMsg
-                                    : "未能匯入有效的 EPUB / AZW3 / MOBI / TXT 檔案";
+                                    : "未能匯入有效的 EPUB / AZW3 / MOBI / CBZ / TXT / ZIP 檔案";
                             Toast.makeText(ShelfActivity.this, msg, Toast.LENGTH_LONG).show();
                         }
                         if (openFirstImmediately && pathToOpen != null) {
@@ -601,6 +605,12 @@ public class ShelfActivity extends Activity {
                             String fmt;
                             if ("TXT".equals(badge)) {
                                 fmt = "純文字 TXT（自動分章，共 " + Math.max(1, book.spineCount) + " 節）";
+                            } else if ("CBZ".equals(badge)) {
+                                fmt = "漫畫 CBZ（共 " + Math.max(1, book.spineCount) + " 頁）";
+                            } else if ("TXT·ZIP".equals(badge)) {
+                                fmt = book.fixedLayout
+                                        ? ("漫畫 ZIP（共 " + Math.max(1, book.spineCount) + " 頁）")
+                                        : ("壓縮純文字 ZIP（免解壓直讀，共 " + Math.max(1, book.spineCount) + " 節）");
                             } else if ("AZW3".equals(badge) || "MOBI".equals(badge) || "AZW".equals(badge)) {
                                 fmt = (book.fixedLayout ? "固定版面 " : "流式排版 ") + "Kindle " + badge + "（共 " + Math.max(1, book.spineCount) + " 節）";
                             } else {
