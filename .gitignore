@@ -1,0 +1,17 @@
+# Signing keystores & secrets (NEVER commit!)
+*.jks
+*.keystore
+keystore.properties
+
+# Build outputs & APKs (attach signed APKs to GitHub Releases instead)
+*.apk
+build/
+out/
+bin/
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
