@@ -3,7 +3,17 @@
 專為彩色／黑白電子紙閱讀器（Android 8–15，零 Google Play 相依、單一純 Java 通用 APK，僅約 545 KB）打造的極致省電離線電子書閱讀器。
 
 > **目前穩定版：`v1.3.4`**（`com.momobook.inkread`，`versionCode: 44`）  
-> 可直接於本倉庫右側 **Releases** 下載簽章好的 `ChoReader-v1.3.4.apk`。
+> 可直接於本倉庫右側 **[Releases](https://github.com/winstonjoe-prog/ChoReader/releases/tag/v1.3.4)** 下載簽章好的 `ChoReader-v1.3.4.apk`。
+
+---
+
+## 實機功能截圖（momoBOOK 7 吋彩色電子紙實拍）
+
+| 書櫃與閱讀進度 | 繁中直排＋離線簡轉繁＋原生註解彈窗 | 單頁 5 列排版設定＋高對比連續進度條 |
+| :---: | :---: | :---: |
+| ![書櫃畫面](docs/screenshots/01_shelf.jpg) | ![直排與註解彈窗](docs/screenshots/02_vertical_footnote.jpg) | ![排版面板與進度條](docs/screenshots/03_settings_seekbar.jpg) |
+| **全螢幕純白頂列插圖檢視（雙指縮放）** | **固定版面漫畫原比例滿版顯示** | **畫面正中央中英並列首／末頁提示** |
+| ![插圖檢視器](docs/screenshots/04_image_viewer.jpg) | ![漫畫滿版顯示](docs/screenshots/05_comic_fullscreen.jpg) | ![末頁大字提示](docs/screenshots/06_end_banner.jpg) |
 
 ---
 
@@ -27,6 +37,33 @@
 
 ---
 
+## 使用限制與注意事項
+
+安裝與使用前，請留意以下刻意設計或技術限制：
+
+1. **僅支援無 DRM 加密之電子書**
+   - 受 Amazon DRM 加密保護的 `.azw3` / `.mobi`，或受 Adobe DRM / 各書店專屬加密的 `.epub` 無法直接開啟（匯入或開啟時會顯示提示，不會閃退）。
+2. **系統與 WebView 版本需求**
+   - 需 **Android 8.0（API 26）以上**。
+   - 本 App 使用系統內建 `Android System WebView` 進行直橫排分頁與字型渲染；若裝置出廠 WebView 版本過舊（例如早於 Chromium 90），建議先更新系統 WebView 以獲得最精準的繁中直排與效能體驗。
+3. **本穩定版（`v1.3.4`）支援與未支援格式**
+   - **支援**：`.epub`、`.azw3`、`.mobi`、`.azw`、`.kf8`、`.prc`、`.txt`。
+   - **不支援**：PDF、DJVU、DOCX、Kindle KFX，以及 `.rar` / `.7z` 壓縮檔。
+4. **純粹離線閱讀定位（無雲端／筆記功能）**
+   - 為維持「零網路權限、極致省電、545 KB 超輕量」，刻意**不包含**雲端書庫同步、螢光筆劃線、手寫批註、語音朗讀（TTS）、網路書城與內建字典下載。
+5. **手動匯入書櫃與檔案位置**
+   - 書櫃**不會自動掃描全機資料夾**，請點擊右上角 **「＋ 匯入書籍」** 挑選，或直接從檔案總管點選檔案以「卓閱」開啟。
+   - 透過「＋ 匯入書籍」匯入的書籍會複製一份到 App 內部空間；日後長按「從書櫃移除」只會刪除 App 內部複本，**不會刪除您原本資料夾內的檔案**。
+6. **離線簡轉繁準確度說明**
+   - 採用完全離線的 OpenCC `s2tw` 兩階段詞庫轉換（免聯網、不耗電），常見詞彙與台灣引號轉換準確，但極少數高度仰賴上下文語意的「一簡對多繁」字詞（如冷僻專有名詞或特殊語境）仍可能與原意略有差異。
+7. **閱讀底色與固定版面說明**
+   - 閱讀底色固定為**純白底黑字**，建議直接搭配電子紙裝置的系統冷／暖前光燈調節色溫（最省電且無灰階殘影）。
+   - **固定版面漫畫／圖文書**自動以原比例滿版呈現，不套用字級、行距、簡轉繁等流式文字排版設定。
+8. **自訂字型掃描路徑**
+   - 僅自動讀取內部儲存空間的 `/Fonts`、`/fonts` 或 `/Documents/Fonts` 目錄下的 `.ttf` / `.otf` / `.ttc` 字型檔。
+
+---
+
 ## 專案結構
 
 ```text
@@ -35,6 +72,7 @@
 ├── keystore.properties.example     # 本機簽章金鑰設定範本（請勿提交真實 .jks）
 ├── CHANGELOG.md                    # 版本更新紀錄
 ├── LICENSE                         # MIT 授權與 OpenCC Apache-2.0 聲明
+├── docs/screenshots/               # momoBOOK 實機功能截圖
 ├── res/
 │   ├── mipmap-xxhdpi & xxxhdpi/    # 白底金裝 × 寶藍書籤線裝書圖示
 │   ├── raw/opencc_*.txt            # 離線 OpenCC 簡轉繁詞庫（Apache-2.0）
